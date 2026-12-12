@@ -1,0 +1,30 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.aeterna.lyra'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.aeterna.lyra"
+        minSdk 24
+        targetSdk 34
+        versionCode 1
+        versionName "2.0"
+    }
+
+    // Обязательно для Android 10+: чтобы libaeterna_lyra.so распаковывался в nativeLibraryDir
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+
+    buildTypes {
+        release {
+            signingConfig signingConfigs.debug
+            minifyEnabled false
+        }
+    }
+}

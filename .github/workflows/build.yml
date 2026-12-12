@@ -1,0 +1,62 @@
+name: Build Aeterna Lyra OEX APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build-oex-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (aarch64-linux-android)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Build Rust engine for Android ARM64
+        env:
+          RUSTFLAGS: "-C target-feature=+neon"
+        run: |
+          LINKER="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$LINKER"
+          cargo build --release --target aarch64-linux-android
+          mkdir -p android/app/src/main/jniLibs/arm64-v8a
+          cp target/aarch64-linux-android/release/aeterna_lyra android/app/src/main/jniLibs/arm64-v8a/libaeterna_lyra.so
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build OEX APK
+        run: gradle -p android assembleRelease
+
+      - name: Upload OEX APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Aeterna-Lyra-2.0-OEX-APK
+          path: android/app/build/outputs/apk/release/app-release.apk
+
+  test-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build & Test (perft + bench)
+        env:
+          RUSTFLAGS: "-C target-cpu=x86-64-v3"
+        run: |
+          cargo build --release
+          printf "position startpos\ngo perft 5\nbookcheck\nquit\n" | ./target/release/aeterna_lyra
+          ./target/release/aeterna_lyra bench 11

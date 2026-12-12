@@ -1,6 +1,6 @@
 use std::fs;
-use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
 use crate::types::*;
 
 pub const NN_HIDDEN: usize = 128;
@@ -31,7 +31,7 @@ impl Default for Accumulator {
     }
 }
 
-static NN_NET: RwLock<Option<Box<NnueNet>>> = RwLock::new(None);
+static NN_NET: RwLock<Option<Arc<NnueNet>>> = RwLock::new(None);
 pub static OPT_USE_NNUE: AtomicBool = AtomicBool::new(true);
 
 #[inline(always)]
@@ -43,14 +43,9 @@ pub fn nn_index(persp: usize, pc: u8, sq: usize) -> usize {
     (enemy * 6 + (t - 1)) * 64 + oriented_sq
 }
 
-/// Быстрый доступ к загруженной сети во время поиска или обновления позиции
 #[inline(always)]
-pub fn with_net<F, R>(f: F) -> Option<R>
-where
-    F: FnOnce(&NnueNet) -> R,
-{
-    let guard = NN_NET.read().unwrap();
-    guard.as_deref().map(f)
+pub fn get_net() -> Option<Arc<NnueNet>> {
+    NN_NET.read().unwrap().clone()
 }
 
 #[inline(always)]
@@ -118,12 +113,12 @@ pub fn load_net_mem(data: &[u8]) -> bool {
         return false;
     }
 
-    let mut net = Box::new(NnueNet {
+    let mut net = NnueNet {
         w0: [[0; NN_HIDDEN]; 768],
         b0: [0; NN_HIDDEN],
         w1: [0; 2 * NN_HIDDEN],
         b1: 0,
-    });
+    };
 
     let mut offset = 8;
     for f in 0..768 {
@@ -148,7 +143,7 @@ pub fn load_net_mem(data: &[u8]) -> bool {
         data[offset + 3],
     ]);
 
-    *NN_NET.write().unwrap() = Some(net);
+    *NN_NET.write().unwrap() = Some(Arc::new(net));
     true
 }
 

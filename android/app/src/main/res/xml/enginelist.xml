@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<engines>
+    <engine
+        name="Aeterna Lyra 2.0"
+        filename="libaeterna_lyra.so"
+        target="arm64-v8a" />
+</engines>
