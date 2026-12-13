@@ -13,14 +13,12 @@ mod uci;
 
 use std::env;
 
-// Чтобы вшить нейросеть прямо в бинарник, положи её в nets/aeterna.nnue и раскомментируй 2 строки ниже:
-// const EMBEDDED_NET: &[u8] = include_bytes!("../nets/aeterna.nnue");
+const EMBEDDED_NET: &[u8] = include_bytes!("../nets/aeterna.nnue");
 
 fn main() {
     tables::init_tables();
 
-    // #[cfg(feature = "embedded_net")] или напрямую:
-    // nnue::load_net_mem(EMBEDDED_NET);
+    nnue::load_net_mem(EMBEDDED_NET);
     if nnue::get_net().is_none() {
         nnue::load_net_file("aeterna.nnue");
     }
