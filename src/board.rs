@@ -1,5 +1,5 @@
 use crate::attacks::{bishop_att, queen_att, rook_att, tables};
-use crate::nnue::{Accumulator, NnueNet};
+use crate::nnue::{king_state, Accumulator, NnueNet};
 use crate::tables::stab;
 use crate::types::*;
 
@@ -14,6 +14,7 @@ pub struct Undo {
     pub half: i32,
     pub hash: u64,
     pub pawn_key: u64,
+    pub has_acc: bool,
 }
 
 #[derive(Clone)]
@@ -34,6 +35,7 @@ pub struct Pos {
     pub eg: [i32; 2],
     pub npm: [i32; 2],
     pub acc: Accumulator,
+    pub acc_stack: Vec<Accumulator>,
     pub st: Vec<Undo>,
 }
 
@@ -56,6 +58,7 @@ impl Default for Pos {
             eg: [0; 2],
             npm: [0; 2],
             acc: Accumulator::default(),
+            acc_stack: Vec::with_capacity(256),
             st: Vec::with_capacity(1024),
         };
         p.set_fen(START_FEN, None);
@@ -87,7 +90,8 @@ impl Pos {
             self.npm[c] += SEE_VAL[t];
         }
         if let Some(n) = net {
-            self.acc.add(n, p, sq);
+            self.acc.add_persp(n, WHITE, self.ksq[WHITE], p, sq);
+            self.acc.add_persp(n, BLACK, self.ksq[BLACK], p, sq);
         }
     }
 
@@ -115,18 +119,26 @@ impl Pos {
             self.npm[c] -= SEE_VAL[t];
         }
         if let Some(n) = net {
-            self.acc.sub(n, p, sq);
+            self.acc.sub_persp(n, WHITE, self.ksq[WHITE], p, sq);
+            self.acc.sub_persp(n, BLACK, self.ksq[BLACK], p, sq);
+        }
+    }
+
+    #[inline(always)]
+    pub fn refresh_acc_persp(&mut self, net: &NnueNet, persp: usize) {
+        self.acc.v[persp] = net.b0;
+        let ks = self.ksq[persp];
+        for sq in self.all {
+            self.acc.add_persp(net, persp, ks, self.b[sq], sq);
         }
     }
 
     pub fn refresh_acc(&mut self, net: Option<&NnueNet>) {
-        self.acc.init(net);
         if let Some(n) = net {
-            for sq in 0..64 {
-                if self.b[sq] != 0 {
-                    self.acc.add(n, self.b[sq], sq);
-                }
-            }
+            self.refresh_acc_persp(n, WHITE);
+            self.refresh_acc_persp(n, BLACK);
+        } else {
+            self.acc.init(None);
         }
     }
 
@@ -351,6 +363,11 @@ impl Pos {
         let st = stab();
         let t = tables();
 
+        let has_acc = net.is_some();
+        if has_acc {
+            self.acc_stack.push(self.acc);
+        }
+
         let mut u = Undo {
             mv,
             cap: 0,
@@ -359,36 +376,71 @@ impl Pos {
             half: self.half,
             hash: self.hash,
             pawn_key: self.pawn_key,
+            has_acc,
         };
 
         let p = self.b[from];
         let c = self.side;
         let en = c ^ 1;
+        let old_ksq = self.ksq[c];
 
         if self.ep != -1 {
             self.hash ^= st.z.ep[(self.ep as usize) & 7];
         }
+        let mut cap_sq = to;
         if (fl & F_EP) != 0 {
-            let cs = if c == WHITE { to - 8 } else { to + 8 };
-            u.cap = self.b[cs];
-            self.remove_piece(cs, net);
+            cap_sq = if c == WHITE { to - 8 } else { to + 8 };
+            u.cap = self.b[cap_sq];
+            self.remove_piece(cap_sq, None);
         } else if self.b[to] != 0 {
             u.cap = self.b[to];
-            self.remove_piece(to, net);
+            self.remove_piece(to, None);
         }
 
-        self.remove_piece(from, net);
+        self.remove_piece(from, None);
         let placed = if promo != 0 { mkp(c, promo) } else { p };
-        self.put_piece(placed, to, net);
+        self.put_piece(placed, to, None);
 
         if ptype(p) == KING {
             self.ksq[c] = to;
         }
+        let mut castle_rook = 0u8;
+        let mut rf = 0usize;
+        let mut rt = 0usize;
         if (fl & F_CASTLE) != 0 {
-            let (rf, rt) = if to > from { (to + 1, to - 1) } else { (to - 2, to + 1) };
-            let r = self.b[rf];
-            self.remove_piece(rf, net);
-            self.put_piece(r, rt, net);
+            let (r_from, r_to) = if to > from { (to + 1, to - 1) } else { (to - 2, to + 1) };
+            rf = r_from;
+            rt = r_to;
+            castle_rook = self.b[rf];
+            self.remove_piece(rf, None);
+            self.put_piece(castle_rook, rt, None);
+        }
+
+        if let Some(n) = net {
+            let refresh_c =
+                ptype(p) == KING && king_state(c, old_ksq) != king_state(c, to);
+
+            if refresh_c {
+                self.refresh_acc_persp(n, c);
+            } else {
+                let ks = self.ksq[c];
+                if u.cap != 0 {
+                    self.acc.sub_persp(n, c, ks, u.cap, cap_sq);
+                }
+                self.acc.sub_add_persp(n, c, ks, p, from, placed, to);
+                if (fl & F_CASTLE) != 0 {
+                    self.acc.sub_add_persp(n, c, ks, castle_rook, rf, castle_rook, rt);
+                }
+            }
+
+            let ks_en = self.ksq[en];
+            if u.cap != 0 {
+                self.acc.sub_persp(n, en, ks_en, u.cap, cap_sq);
+            }
+            self.acc.sub_add_persp(n, en, ks_en, p, from, placed, to);
+            if (fl & F_CASTLE) != 0 {
+                self.acc.sub_add_persp(n, en, ks_en, castle_rook, rf, castle_rook, rt);
+            }
         }
 
         self.hash ^= st.z.cas[self.castle as usize];
@@ -413,7 +465,7 @@ impl Pos {
         self.st.push(u);
     }
 
-    pub fn unmake(&mut self, net: Option<&NnueNet>) {
+    pub fn unmake(&mut self, _net: Option<&NnueNet>) {
         let u = self.st.pop().expect("Undo stack underflow");
         self.side ^= 1;
         let c = self.side;
@@ -428,14 +480,14 @@ impl Pos {
 
         let np = self.b[to];
         let orig = if promo != 0 { mkp(c, PAWN) } else { np };
-        self.remove_piece(to, net);
-        self.put_piece(orig, from, net);
+        self.remove_piece(to, None);
+        self.put_piece(orig, from, None);
 
         if (fl & F_EP) != 0 {
             let cs = if c == WHITE { to - 8 } else { to + 8 };
-            self.put_piece(u.cap, cs, net);
+            self.put_piece(u.cap, cs, None);
         } else if u.cap != 0 {
-            self.put_piece(u.cap, to, net);
+            self.put_piece(u.cap, to, None);
         }
 
         if ptype(orig) == KING {
@@ -444,8 +496,8 @@ impl Pos {
         if (fl & F_CASTLE) != 0 {
             let (rf, rt) = if to > from { (to + 1, to - 1) } else { (to - 2, to + 1) };
             let r = self.b[rt];
-            self.remove_piece(rt, net);
-            self.put_piece(r, rf, net);
+            self.remove_piece(rt, None);
+            self.put_piece(r, rf, None);
         }
 
         self.castle = u.castle;
@@ -453,6 +505,10 @@ impl Pos {
         self.half = u.half;
         self.hash = u.hash;
         self.pawn_key = u.pawn_key;
+
+        if u.has_acc {
+            self.acc = self.acc_stack.pop().expect("Acc stack underflow");
+        }
     }
 
     pub fn make_null(&mut self) {
@@ -465,6 +521,7 @@ impl Pos {
             half: self.half,
             hash: self.hash,
             pawn_key: self.pawn_key,
+            has_acc: false,
         };
         if self.ep != -1 {
             self.hash ^= st.z.ep[(self.ep as usize) & 7];
@@ -529,9 +586,9 @@ impl Pos {
             eg: [0; 2],
             npm: [0; 2],
             acc: Accumulator::default(),
+            acc_stack: Vec::with_capacity(256),
             st: Vec::with_capacity(1024),
         };
-        copy.acc.init(net);
 
         let mut r: isize = 7;
         let mut f: usize = 0;
@@ -559,7 +616,7 @@ impl Pos {
                 _ => return false,
             };
             let sq = (r as usize) * 8 + f;
-            copy.put_piece(mkp(col, pt), sq, net);
+            copy.put_piece(mkp(col, pt), sq, None);
             if pt == KING {
                 copy.ksq[col] = sq;
             }
@@ -607,6 +664,7 @@ impl Pos {
             copy.hash ^= st.z.ep[(copy.ep as usize) & 7];
         }
 
+        copy.refresh_acc(net);
         *self = copy;
         true
     }
