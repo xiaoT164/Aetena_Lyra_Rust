@@ -1,0 +1,95 @@
+name: NNUE Datagen (80 vCPU -> Release)
+
+on:
+  workflow_dispatch:
+    inputs:
+      games_per_shard:
+        description: "Игр на каждый из 20 воркеров (25000 ≈ 25-30M поз)"
+        required: true
+        default: "25000"
+      nodes:
+        description: "Нод на ход"
+        required: true
+        default: "5000"
+      evalfile:
+        description: "Путь к .nnue (пусто = чистый HCE)"
+        required: false
+        default: "nets/aeterna.nnue"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build x86-64-v3 binary
+        env:
+          RUSTFLAGS: "-C target-cpu=x86-64-v3"
+        run: cargo build --release
+      - name: Create Release & upload engine
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="datagen-${{ github.run_id }}"
+          gh release create "$TAG" target/release/aeterna_lyra \
+            --title "Datagen $TAG" \
+            --notes "NNUE datagen (nodes=${{ inputs.nodes }}, games/shard=${{ inputs.games_per_shard }})" \
+            --prerelease
+
+  generate:
+    needs: build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+    steps:
+      - uses: actions/checkout@v6
+      - name: Download engine & run datagen (4 threads)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="datagen-${{ github.run_id }}"
+          gh release download "$TAG" -p "aeterna_lyra"
+          chmod +x aeterna_lyra
+
+          EVAL_ARG=""
+          if [ -n "${{ inputs.evalfile }}" ]; then
+            EVAL_ARG="evalfile=${{ inputs.evalfile }}"
+          fi
+          SEED=$(( ${{ matrix.shard }} * 100 + (${{ github.run_number }} * 10000) ))
+
+          ./aeterna_lyra datagen \
+            games=${{ inputs.games_per_shard }} \
+            nodes=${{ inputs.nodes }} \
+            threads=4 \
+            seed=$SEED \
+            out=data_${{ matrix.shard }}.bin \
+            $EVAL_ARG
+
+          zstd -6 -T0 data_${{ matrix.shard }}.bin -o data_${{ matrix.shard }}.bin.zst
+          for i in 1 2 3 4 5; do
+            gh release upload "$TAG" data_${{ matrix.shard }}.bin.zst --clobber && break || sleep $((i * 5))
+          done
+
+  merge:
+    needs: generate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download, stream-merge, upload & cleanup
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="datagen-${{ github.run_id }}"
+          gh release download "$TAG" -p "data_*.bin.zst"
+          TOTAL_BYTES=$(zstd -dc data_*.bin.zst | wc -c)
+          echo "Total positions: $((TOTAL_BYTES / 32)) ($TOTAL_BYTES bytes)"
+          zstd -dc data_*.bin.zst | zstd -6 -T0 -o dataset_${{ github.run_id }}.bin.zst
+          gh release upload "$TAG" dataset_${{ github.run_id }}.bin.zst --clobber
+          for s in $(seq 1 20); do
+            gh release delete-asset "$TAG" "data_${s}.bin.zst" -y || true
+          done
+          gh release delete-asset "$TAG" "aeterna_lyra" -y || true
