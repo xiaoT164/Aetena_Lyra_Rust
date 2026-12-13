@@ -6,7 +6,7 @@ use std::thread;
 
 use crate::board::{legal_moves, Pos, START_FEN};
 use crate::hce::insufficient_material;
-use crate::nnue::{load_net_mem, NnueNet, NN_FILE_SIZE};
+use crate::nnue::{load_net_mem, NN_FILE_SIZE};
 use crate::search::{now_ms, think, Limits, SearchControl, Worker};
 use crate::tables::Rng;
 use crate::tt::TranspositionTable;
@@ -88,11 +88,11 @@ pub fn cmd_datagen(args: &str) {
     }
 
     // Загружаем локальную сеть (если указан evalfile), иначе чистый HCE
-    let local_net: Option<NnueNet> = if !eval_path.is_empty() {
+    let local_net = if !eval_path.is_empty() {
         match std::fs::read(&eval_path) {
             Ok(bytes) if bytes.len() == NN_FILE_SIZE && load_net_mem(&bytes) => {
                 println!("datagen: using net {}", eval_path);
-                crate::nnue::get_net().map(|a| *a)
+                crate::nnue::get_net()
             }
             _ => {
                 println!("datagen: cannot load net {}", eval_path);
@@ -127,7 +127,7 @@ pub fn cmd_datagen(args: &str) {
             let wins_ref = &wins;
             let draws_ref = &draws;
             let losses_ref = &losses;
-            let net_ref = local_net.as_ref();
+            let net_ref = local_net.as_deref();
 
             thread::Builder::new()
                 .stack_size(8 << 20)
@@ -201,7 +201,7 @@ pub fn cmd_datagen(args: &str) {
                         }
 
                         buf.clear();
-                        let mut result: u8 = 1;
+                        let result: u8;
                         let mut win_cnt: i32 = 0;
                         let mut draw_cnt: i32 = 0;
                         let mut ply_cnt: i32 = 0;
