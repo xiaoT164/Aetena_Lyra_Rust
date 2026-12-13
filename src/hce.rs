@@ -84,7 +84,10 @@ pub fn evaluate(pos: &Pos, ptab: &mut [PawnEntry], net: Option<&NnueNet>) -> i32
     }
     if OPT_USE_NNUE.load(Ordering::Relaxed) {
         if let Some(n) = net {
-            return pos.acc.output(n, pos.side).clamp(-20000, 20000);
+            return pos
+                .acc
+                .output(n, pos.side, pos.all.popcnt() as usize)
+                .clamp(-20000, 20000);
         }
     }
 
@@ -289,4 +292,4 @@ pub fn evaluate(pos: &Pos, ptab: &mut [PawnEntry], net: Option<&NnueNet>) -> i32
         v += (if v > 0 { 1 } else { -1 }) * traded * 4;
     }
     (if pos.side == WHITE { v } else { -v }) + 10
-}
+            }
